@@ -527,7 +527,14 @@
           (do (println "netflix profile:" (or (:name now) "Who's watching?") "->" want "for" user)
               (js t (str "(()=>{const a=[...document.querySelectorAll('[data-uia^=\"profile-selector+tile\"]')][" i "];
                if(a){a.click();return true}return false})()"))
-              (wait-for t "(()=>!document.querySelector('[data-uia^=\"profile-selector+tile\"]'))()" 15000)
+              ;; Wait until Netflix really is on the new profile, not just until
+              ;; the tiles go: the click starts a switch that ends in a page
+              ;; load, and an action sent before that lands stays on the old
+              ;; profile (2026-12-02: Kids kept, E102).
+              (wait-for t (str "(()=>{try{return !document.querySelector('[data-uia^=\"profile-selector+tile\"]')"
+                               "&&String(netflix.reactContext.models.userInfo.data.name).trim().toLowerCase()==="
+                               (pr-str (str/lower-case want)) "}catch(e){return false}})()")
+                        20000)
               true)
           (println "netflix profile: no" want "on Who's watching? for" user))))))
 

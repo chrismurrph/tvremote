@@ -39,20 +39,27 @@
       #'cdp (fn [& _] {})
       #'navigate (fn [_ url] (swap! calls conj [:navigate url])
                    (when (str/includes? url "/ProfilesGate") (swap! st assoc :gate true)))
-      #'browse (fn [url] (swap! calls conj [:browse url]) {:kind "titles"})
+      #'browse (fn [url] (swap! calls conj [:browse url])
+                 (when (and (:clicked @st) (pos? (or (:lag @st) 0))) (swap! calls conj [:too-soon]))
+                 {:kind "titles"})
       #'switch-service-2! (fn [svc user] (swap! calls conj [:switch svc user]) {:ok true})
       #'resume! (fn [svc & _] (swap! calls conj [:resume svc]) {:ok true})
       #'js (fn [_ s]
              (cond
                (= s profiles-js) (when (:gate @st) tiles)
                (= s kind-js) (if (:gate @st) "profiles" "titles")
+               (str/includes? s "toLowerCase()===")
+               (let [{:keys [gate active lag]} @st]
+                 (if (pos? (or lag 0))
+                   (do (swap! st update :lag dec) false)
+                   (and (not gate) (= (str/lower-case active) (second (re-find #"===\"([^\"]+)\"" s))))))
                (str/includes? s "userInfo")
                (if (:gate @st) {:gate true} {:gate false :name (:active @st)})
                (str/includes? s "(()=>!document.querySelector") (not (:gate @st))
                (str/includes? s ".click()")
                (let [i (parse-long (second (re-find #"\]\[(\d+)\]" s)))]
                  (swap! calls conj [:pick i])
-                 (swap! st assoc :gate false :active (:name (nth tiles i)))
+                 (swap! st assoc :gate false :active (:name (nth tiles i)) :lag 2 :clicked true)
                  true)
                :else nil))}}))
 
@@ -109,6 +116,13 @@
       (with-redefs [pick-profile (fn [i] (swap! calls conj [:picked-on-phone i]) {:kind "titles"})]
         (act "profile" {:i "2" :u "chris"}))
       (is (= [[:picked-on-phone 2]] @calls)))))
+
+(deftest waits-for-the-switch-to-land
+  (testing "after the click, the action waits until Netflix really is on the new profile (2026-12-02: it went on too soon and stayed on Kids, E102)"
+    (with-tab [calls "Kids"]
+      (act "browse" {:u "chris"})
+      (is (not (some #{[:too-soon]} @calls)))
+      (is (= [gate [:pick 0] [:browse "https://www.netflix.com/browse"]] @calls)))))
 
 (deftest profile-missing
   (testing "their profile isn't on Who's watching?: nothing is clicked, the action still runs"
