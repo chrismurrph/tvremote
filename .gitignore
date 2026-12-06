@@ -10,3 +10,6 @@ chrome.err
 TVREMOTE.md
 video-codecs.edn
 probes/
+
+# The 🧒 button's additions to the children's lists, kept on the TV only
+kids-added.edn

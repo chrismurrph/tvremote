@@ -201,6 +201,12 @@ body.offline button:not(.bt),body.offline input{opacity:.4;pointer-events:none}
 </div>
 <p id="btnote" style="color:var(--soft);margin:6px 0 0">Makes the tag on the switcher beep, through the TV computer.</p>
 
+<div id="kidsrow" style="display:none">
+<h2>🧒 Children's videos</h2>
+<button id="kidsbtn" style="width:100%" onclick="kidsAdd(this)">🧒 This is a children's video</button>
+<p style="color:var(--soft);margin:6px 0 0">What is on now fades to black over 15 minutes, as Zyra's videos do, whoever's name is on the phone. Its Netflix show or YouTube channel joins the children's list: from then on it plays only under Zyra's name.</p>
+</div>
+
 <h2>📱 Share the remote</h2>
 <button id="sharebtn" style="width:100%" onclick="act(this,sharing?'share-off':'share?host='+encodeURIComponent(location.host))">Show a QR code on the TV</button>
 <p style="color:var(--soft);margin:6px 0 0">Someone else scans it with their phone's camera to get the remote.</p>
@@ -374,7 +380,7 @@ function poll(){
     renderProfiles(s);
     syncList(s);dropGone(s);
     if(s.zoom)document.getElementById('zoomval').textContent=zoomText(s);
-    setShiftWide(s);setOwnVideo(s);
+    setShiftWide(s);setOwnVideo(s);setKidsRow(s);
     if(s.service==='rl'){now.textContent='🔗 Level '+(level(s)||'?')+(s.link&&s.link.title?' — '+s.link.title:'');sub.textContent='Tap 📖 or a number to go back';return;}
     if(s.service==='page'){now.textContent='📖 Reading'+(s.page&&s.page.title?' — '+s.page.title:'');sub.textContent='';return;}
     if(s.service==='ph'){var p=s.photo||{};
@@ -686,6 +692,12 @@ function setShiftWide(s){var off=!s.wide;document.getElementById('shiftw').disab
 // ▶ Play this page's video shows only when /status says the page has its own
 // video (:own-video, 2026-11-21), so the 🎬 Videos list isn't needed for it.
 function setOwnVideo(s){document.getElementById('pvplay').style.display=s['own-video']?'':'none';}
+// 🧒 under ⋯ More (2026-12-07): only while something is on Netflix or YouTube
+function setKidsRow(s){document.getElementById('kidsrow').style.display=((s.service==='yt'||s.service==='nf')&&/\/watch/.test(s.url||''))?'':'none';}
+function kidsAdd(b){flash(b,'busy');
+  call('kids-add').then(function(r){flash(b,r.ok?'done':'fail',900);
+    msg(r.ok?('🧒 Fading it now. '+(r.kind==='channel'?'The channel ':'')+r.added+' is on the children\'s list'):(r.error||''));setTimeout(poll,400);})
+  .catch(function(e){flash(b,'fail',900);msg('No answer from the media machine: '+e);});}
 function zoom(b,how){flash(b,'busy');
   call('page-zoom?how='+how).then(function(r){flash(b,r.ok?'done':'fail',700);
     if(r.ok)document.getElementById('zoomval').textContent=zoomText(r);else msg(r.error);})

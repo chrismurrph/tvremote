@@ -124,6 +124,17 @@
       (is (not (some #{[:too-soon]} @calls)))
       (is (= [gate [:pick 0] [:browse "https://www.netflix.com/browse"]] @calls)))))
 
+(deftest phone-pick-waits-for-the-switch
+  (testing "a pick on the phone's Who's watching? waits until Netflix is really on that profile before it browses (2026-12-04: it went on after 2.5s, and the tab froze)"
+    (let [f (fake-tab "Kids") calls (:calls f)]
+      (with-redefs-fn (:redefs f)
+        (fn [] (binding [*out* (java.io.StringWriter.)]
+                 (navigate tab "https://www.netflix.com/ProfilesGate")
+                 (reset! calls [])
+                 (pick-profile 0)
+                 (is (not (some #{[:too-soon]} @calls)))
+                 (is (= [[:pick 0] [:browse "https://www.netflix.com/browse"]] @calls))))))))
+
 (deftest profile-missing
   (testing "their profile isn't on Who's watching?: nothing is clicked, the action still runs"
     (let [f (fake-tab "Kids")]

@@ -482,11 +482,26 @@
                                          (js t scrape-js))})
       {:kind "nothing" :url (js t "location.href")})))
 
+(defn profile-landed-js
+  "True once the Netflix tab has really moved to profile `want`: the tiles
+   gone and Netflix's own data naming it. A profile click starts a switch that
+   ends in a page load; an action sent before that lands keeps the old profile,
+   or (2026-12-04) froze the tab."
+  [want]
+  (str "(()=>{try{return !document.querySelector('[data-uia^=\"profile-selector+tile\"]')"
+       "&&String(netflix.reactContext.models.userInfo.data.name).trim().toLowerCase()==="
+       (pr-str (str/lower-case want)) "}catch(e){return false}})()"))
+
 (defn pick-profile [i]
-  (let [t (tv-target)]
+  (let [t    (tv-target)
+        want (some #(when (= i (:i %)) (:name %)) (js t profiles-js))]
     (js t (str "(()=>{const a=[...document.querySelectorAll('[data-uia^=\"profile-selector+tile\"]')][" i "];
                if(a){a.click();return true}return false})()"))
-    (Thread/sleep 2500)
+    ;; Was a fixed 2.5s; on 2026-12-04 the browse and the last show's load
+    ;; went in mid-switch and the tab froze. Now: wait for the switch to land.
+    (if want
+      (wait-for t (profile-landed-js want) 20000)
+      (Thread/sleep 2500))
     (browse (str nf "/browse"))))
 
 ;; Each person's Netflix profile (2026-11-27): :netflix-profile in :people. A
@@ -531,10 +546,7 @@
               ;; the tiles go: the click starts a switch that ends in a page
               ;; load, and an action sent before that lands stays on the old
               ;; profile (2026-12-02: Kids kept, E102).
-              (wait-for t (str "(()=>{try{return !document.querySelector('[data-uia^=\"profile-selector+tile\"]')"
-                               "&&String(netflix.reactContext.models.userInfo.data.name).trim().toLowerCase()==="
-                               (pr-str (str/lower-case want)) "}catch(e){return false}})()")
-                        20000)
+              (wait-for t (profile-landed-js want) 20000)
               true)
           (println "netflix profile: no" want "on Who's watching? for" user))))))
 
@@ -1151,11 +1163,59 @@
   (try (set (map str/lower-case (remove str/blank? (str/split-lines (slurp (str base-dir "/kids-channels.txt"))))))
        (catch Exception _ #{})))
 (def kids-words #"(?i)nursery|kids|kid's|toddler|baby|babies|lullab|preschool|children|blippi|cocomelon|peppa|bluey|pinkfong|ms rachel|sesame")
-(def kids-block "A children's video paused under an adult's name: {:at ms :title}." (atom nil))
+;; Netflix children's shows (2026-12-07): a show in kids-titles.txt (beside this
+;; file), matched as whole words in the show's name ("Barbie" catches "Barbie
+;; Dolphin Magic"), or a children's word. Netflix's own kids marking isn't
+;; read: the player data doesn't carry it reliably.
+(def kids-titles
+  (try (vec (map str/lower-case (remove str/blank? (map str/trim (str/split-lines (slurp (str base-dir "/kids-titles.txt")))))))
+       (catch Exception _ [])))
+;; The 🧒 button's additions (2026-12-07): what is on now, added from the phone,
+;; is kept on the TV only, in kids-added.edn (gitignored, so a deploy's git pull
+;; never meets it), and read together with the two lists in git.
+(def kids-added-file (str base-dir "/kids-added.edn"))
+(def kids-added
+  "{:channels #{lower-case} :titles #{lower-case}} added with the 🧒 button."
+  (atom (try (edn/read-string (slurp kids-added-file)) (catch Exception _ {:channels #{} :titles #{}}))))
 
-(defn kids? [{:keys [title channel]}]
+(defn kids-title? [s]
+  (let [s (str/lower-case (str s))]
+    (boolean (some #(re-find (re-pattern (str "\\b" (java.util.regex.Pattern/quote %) "\\b")) s)
+                   (concat kids-titles (:titles @kids-added))))))
+(def kids-block "A children's video paused under an adult's name: {:at ms :title}." (atom nil))
+;; Chris, 2026-12-07: the 🧒 press FADES what is on, whatever the name, rather
+;; than stopping it: once it is on, Zyra is already watching, and a sudden stop
+;; is worse than easing her off. So the item on screen at the press is not
+;; paused by kids-tick! for that name; it fades, as Zyra's fade does. New plays
+;; of it under another name are refused as usual.
+(def kids-fade
+  "The 🧒 press: {:user :kind \"title\"|\"channel\" :name lower-case}. While the
+   same name watches the same show (Netflix) or channel (YouTube), it fades
+   instead of being paused. Cleared when either changes."
+  (atom nil))
+
+(defn kids-fade-for?
+  "Whether the 🧒 fade covers `user` watching `kind` `name` now."
+  [user kind name]
+  (let [f @kids-fade]
+    (boolean (and f (= user (:user f)) (= kind (:kind f))
+                  (= (:name f) (str/lower-case (str/trim (str name))))))))
+
+(defn kids? [{:keys [title channel show]}]
   (boolean (or (contains? kids-channels (str/lower-case (str channel)))
-               (re-find kids-words (str title " " channel)))))
+               (contains? (:channels @kids-added) (str/lower-case (str channel)))
+               (kids-title? show) (kids-title? title)
+               (re-find kids-words (str title " " channel " " show)))))
+
+(defn add-kids!
+  "The 🧒 button: what is on now joins the children's lists. YouTube: its
+   channel; Netflix: its show. Returns what was added, or nil."
+  [kind name]
+  (when-not (str/blank? (str name))
+    (let [k ({"channel" :channels "title" :titles} kind)]
+      (swap! kids-added update k (fnil conj #{}) (str/lower-case (str/trim name)))
+      (spit kids-added-file (pr-str @kids-added))
+      (str/trim name))))
 
 ;; Blippi is out: "Blippi Visits an Aquarium" is Blippi, not fish. And only
 ;; videos over an hour: those are the calm fish tanks; the short ones are busy
@@ -2412,11 +2472,13 @@ new QRCode(document.getElementById('gh'),{text:'" repo-url "',width:300,height:3
                       (when ok (Thread/sleep 1500) (open-standard-tabs!) (reset! service "nf"))
                       {:ok ok}))
         "home"    (do (navigate @t (str nf "/browse")) {:ok true})
-        "play"    (do (try (record-watching-2!) (catch Exception _ nil))
-                    (set-owner! "nf" (user-of q))
-                    (set-opened! "nf" (user-of q) nil)
-                    (reset! picked (:t q))
-                    (navigate @t (str nf "/watch/" (re-find #"\d+" (:id q)))) {:ok true})
+        "play"    (if (and (seq child-people) (not (child-people (user-of q))) (kids? {:title (:t q) :show (:t q)}))
+                    {:ok false :error (str "Children's videos play under " (str/join " or " (map str/capitalize child-people)) "'s name")}
+                    (do (try (record-watching-2!) (catch Exception _ nil))
+                        (set-owner! "nf" (user-of q))
+                        (set-opened! "nf" (user-of q) nil)
+                        (reset! picked (:t q))
+                        (navigate @t (str nf "/watch/" (re-find #"\d+" (:id q)))) {:ok true}))
         "browse"  (assoc (browse (str nf "/browse")) :ok true)
         "shows"   (assoc (browse (str nf "/browse/genre/83")) :ok true)
         "movies"  (assoc (browse (str nf "/browse/genre/34399")) :ok true)
@@ -3637,12 +3699,32 @@ showNow();
 ;; from the phone is refused before it starts ("yt-play"). Calm fish videos
 ;; are for everyone.
 
+(defn kids-tick-nf!
+  "Netflix's half of kids-tick! (2026-12-07): the show playing, from the
+   player's own data."
+  []
+  (when-let [pl (current-player)]
+    (when (player-playing? pl)
+      (let [m (try (js (:t pl) nf-meta-js) (catch Exception _ nil))]
+        (when (and m @kids-fade (not (kids-fade-for? @tv-who "title" (:show m))))
+          (reset! kids-fade nil))
+        (when (and m (kids? {:title (:title m) :show (:show m)})
+                   (not (kids-fade-for? @tv-who "title" (:show m))))
+          (player-do (:t pl) "if(p&&!p.isPaused())p.pause();return true")
+          (reset! kids-block {:at (System/currentTimeMillis) :title (:title m)})
+          (println "children: paused" (pr-str (:title m)) "under" (or @tv-who "-")))))))
+
 (defn kids-tick! []
+  (when (and (seq child-people) (= "nf" @service) (not (child-people @tv-who)))
+    (kids-tick-nf!))
   (when (and (seq child-people) (= "yt" @service) (not (child-people @tv-who)))
     (when-let [pl (current-player)]
       (let [info (yt-do (:t pl) "return ok?{title:p.getVideoData().title,channel:p.getVideoData().author,d:p.getDuration(),playing:[1,3].includes(p.getPlayerState())}:null")]
+        (when (and info @kids-fade (not (kids-fade-for? @tv-who "channel" (:channel info))))
+          (reset! kids-fade nil))
         (when (and info (:playing info) (kids? info)
-                   (not (fish? {:title (:title info) :dur-s (:d info)})))
+                   (not (fish? {:title (:title info) :dur-s (:d info)}))
+                   (not (kids-fade-for? @tv-who "channel" (:channel info))))
           (yt-do (:t pl) "if(ok)p.pauseVideo();return ok")
           (reset! kids-block {:at (System/currentTimeMillis) :title (:title info)})
           (println "children: paused" (pr-str (:title info)) "under" (or @tv-who "-")))))))
@@ -3669,7 +3751,10 @@ showNow();
 (defn fade-tick! []
   (let [now (System/currentTimeMillis)
         u   @tv-who
-        cfg (get fade-people u)
+        cfg (or (get fade-people u)
+                ;; the 🧒 press: Zyra's fade, for whoever is watching (2026-12-07)
+                (when (and @kids-fade (= u (:user @kids-fade)))
+                  (or (some fade-people child-people) {:fade-ms (* 15 60000) :reset-ms (* 45 60000)})))
         b   (if-not cfg
               1.0
               (let [pl     (current-player)
@@ -3780,6 +3865,35 @@ showNow();
       (reply r))
     (handler-16 req)))
 
+(defn kids-add!
+  "🧒 under ⋯ More (2026-12-07): what is on now is a children's video. YouTube
+   adds its channel, Netflix its show. What is on fades from now (kids-fade),
+   whatever the name; new plays of it follow the children's rules."
+  []
+  (let [pl (current-player)
+        [kind nm] (case @service
+                    "yt" ["channel" (some-> pl :t (yt-do "return ok?p.getVideoData().author:null"))]
+                    "nf" ["title" (some-> pl :t (#(try (js % nf-meta-js) (catch Exception _ nil))) :show)]
+                    [nil nil])]
+    (if-let [added (and kind (add-kids! kind nm))]
+      (do (println "children: added" kind (pr-str added) "- fading it for" (or @tv-who "-"))
+          (reset! kids-fade {:user @tv-who :kind kind :name (str/lower-case added)})
+          (try (fade-tick!) (catch Exception _ nil))
+          {:ok true :added added :kind kind})
+      {:ok false :error "Nothing on Netflix or YouTube to add"})))
+
+(defn handler-18
+  "handler-17, plus /act/kids-add: the 🧒 button. Logged like a press."
+  [req]
+  (if (= "/act/kids-add" (:uri req))
+    (let [q (query req)
+          r (kids-add!)]
+      (println (str (or (:u q) "-") " @" (:remote-addr req) " kids-add "
+                    (if (:ok r) (str "ok " (:kind r) " " (pr-str (:added r))) (str "FAILED: " (:error r)))))
+      (flush)
+      (reply r))
+    (handler-17 req)))
+
 ;; ---------------------------------------------------------------- keep awake
 ;; The real cause of the "HDMI drops" (2026-10-22): GNOME blanks the screen
 ;; after 15 idle minutes, and phone presses aren't user input, so it blanked
@@ -3814,7 +3928,7 @@ showNow();
           (println "screen: blanked (15 min, nothing playing, no press)")))))
 
 (defn -main []
-  (server/run-server handler-17 {:port port :ip "0.0.0.0" :thread 8})
+  (server/run-server handler-18 {:port port :ip "0.0.0.0" :thread 8})
   (println "tvremote on port" port)
   (reset! last-saved (:watched (load-state) {}))
   (reset! last-saved-2 (into {} (for [[user m] (:watched-by (load-state))
