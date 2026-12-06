@@ -39,11 +39,11 @@ cd ~/tvremote
 ./install.sh
 ```
 
-`install.sh` creates `config.edn` from `config.example.edn`, sets the remote up
+`install.sh` creates `~/.config/tvremote/config.edn` from `config.example.edn`, sets the remote up
 to start whenever you log in, and prints the address for your phone, such as
 `http://192.168.1.50:7700/` (and a QR code of it, if `qrencode` is installed).
 
-Then open `config.edn` and put your household's names in `:people`, for
+Then open `~/.config/tvremote/config.edn` and put your household's names in `:people`, for
 example `["Ann" "Bob"]`, and run `./install.sh` again to restart the remote.
 The other settings are explained in the file, and you'll rarely need them.
 
@@ -116,7 +116,7 @@ It's off unless you turn it on. Once, on the TV computer:
 sudo usermod -aG input $USER     # lets the remote take hold of the keyboard and mouse
 ```
 
-Log out and back in (or restart), set `:input-lock true` in `config.edn`, and
+Log out and back in (or restart), set `:input-lock true` in `~/.config/tvremote/config.edn`, and
 run `./install.sh` again. **🔒 Lock them** then appears under **⋯ More** on the
 phone. While locked, the power button does nothing too (holding it down still
 forces the computer off). To unlock without a phone, type the `:unlock-word`
@@ -158,8 +158,10 @@ the same.
   its own.
 - The phone wakes the TV computer's screen when you press a button. That
   works on GNOME; on other desktops, set the screen not to blank.
-- Everything stays on your network. The remote stores its state in
-  `state.edn` beside the program.
+- Everything stays on your network. The remote keeps its settings in
+  `~/.config/tvremote/config.edn`, and its state and the children's lists
+  (`kids-channels.txt`, `kids-titles.txt`) in `~/.local/share/tvremote/`.
+  None of it is in the program's folder.
 - To see what the remote is doing: `journalctl --user -u tvremote`. Every
   button press is logged there.
 - Netflix and YouTube change their pages from time to time, and when they do,

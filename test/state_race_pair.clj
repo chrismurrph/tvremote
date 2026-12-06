@@ -9,6 +9,7 @@
       trials (parse-long (or (first *command-line-args*) "500"))]
   (spit (str dir "/config.edn") "{:cdp-port 9333}")
   (fs/copy src (str dir "/tvremote.clj"))
+  (System/setProperty "tvremote.dir" dir)
   (load-file (str dir "/tvremote.clj"))
   (in-ns 'tvremote)
   (let [state-file @(resolve 'tvremote/state-file)

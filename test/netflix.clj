@@ -10,6 +10,7 @@
       dir (str (fs/create-temp-dir {:prefix "tvremote-nf"}))]
   (spit (str dir "/config.edn") "{:cdp-port 9333}")
   (fs/copy src (str dir "/tvremote.clj"))
+  (System/setProperty "tvremote.dir" dir)
   (load-file (str dir "/tvremote.clj"))
   (fs/delete-tree dir))
 (in-ns 'tvremote)

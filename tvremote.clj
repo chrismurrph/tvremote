@@ -4,7 +4,7 @@
 ;; Runs ON the computer plugged into the TV. Serves a phone page (port 7700 by
 ;; default) and drives a dedicated Chrome (its own profile, so Chrome allows
 ;; remote control) over the Chrome DevTools Protocol on 127.0.0.1. Settings are
-;; in config.edn beside this file (see config.example.edn). Nothing fakes keystrokes at the desktop
+;; in ~/.config/tvremote/config.edn (see config.example.edn). Nothing fakes keystrokes at the desktop
 ;; level: play/pause/seek go through Netflix's own player API inside the tab,
 ;; browsing reads the Netflix page itself. See TVREMOTE.md.
 
@@ -20,17 +20,78 @@
             [org.httpkit.server :as server]))
 
 ;; ---------------------------------------------------------------- Settings
-;; config.edn beside this file; every key is optional (config.example.edn).
+;; ~/.config/tvremote/config.edn; every key is optional (config.example.edn).
+;;
+;; Working data lives outside the code folder (2026-12-07), in the usual Linux
+;; (XDG) places, so a deploy's git pull never meets it and git never holds it:
+;;   settings   config.edn                              ~/.config/tvremote
+;;   data       state.edn, photos.edn, video-codecs.edn,
+;;              kids-channels.txt, kids-titles.txt      ~/.local/share/tvremote
+;;   logs       chrome.log, chrome.err                  ~/.local/state/tvremote
+;; The code only names the files. Each folder can be moved by its XDG variable,
+;; or (tests) by the system property tvremote.config-dir / .data-dir / .log-dir,
+;; or all three at once by tvremote.dir.
 
 (def base-dir
-  "The folder this file is in: config.edn, state.edn and Chrome's logs live here."
+  "The folder this file is in: the code, the phone page and the helper scripts.
+   No working data lives here (2026-12-07)."
   (-> *file* io/file .getAbsoluteFile .getParent))
 
 (def home (System/getenv "HOME"))
 
+(defn xdg-path
+  "<xdg>/tvremote, or <home>/<fallback>/tvremote when the XDG variable is unset."
+  [xdg home fallback]
+  (str (if (str/blank? xdg) (str home "/" fallback) xdg) "/tvremote"))
+
+(defn- data-folder [prop xdg-var fallback]
+  (let [d (or (System/getProperty prop) (System/getProperty "tvremote.dir")
+              (xdg-path (System/getenv xdg-var) home fallback))]
+    (fs/create-dirs d)
+    d))
+
+(def config-dir "Settings: config.edn." (data-folder "tvremote.config-dir" "XDG_CONFIG_HOME" ".config"))
+(def data-dir "State and lists the remote keeps." (data-folder "tvremote.data-dir" "XDG_DATA_HOME" ".local/share"))
+(def log-dir "Chrome's output." (data-folder "tvremote.log-dir" "XDG_STATE_HOME" ".local/state"))
+
+(defn read-list
+  "A list file, one entry a line, blank lines skipped; a missing file is []."
+  [f]
+  (try (vec (remove str/blank? (map str/trim (str/split-lines (slurp f)))))
+       (catch Exception _ [])))
+
+(defn migrate-data!
+  "Once, at load: files that used to live beside this file move to their new
+   folder, each only when the new one is missing. The two children's lists
+   are copied (an older checkout has them in git). The 🧒 button's
+   kids-added.edn is merged into those lists and removed. Each move is logged."
+  []
+  (let [moves [["config.edn" config-dir] ["state.edn" data-dir] ["photos.edn" data-dir]
+               ["video-codecs.edn" data-dir] ["chrome.log" log-dir] ["chrome.err" log-dir]]
+        copies [["kids-channels.txt" data-dir] ["kids-titles.txt" data-dir]]]
+    (doseq [[f d] (concat moves copies)
+            :let [from (str base-dir "/" f) to (str d "/" f)]
+            :when (and (not= (str (fs/absolutize from)) (str (fs/absolutize to)))
+                       (fs/exists? from) (not (fs/exists? to)))]
+      (if (some #{[f d]} copies) (fs/copy from to) (fs/move from to))
+      (println "data:" (if (some #{[f d]} copies) "copied" "moved") from "->" to))
+    (let [added (str base-dir "/kids-added.edn")]
+      (when (and (fs/exists? added) (not= (str (fs/absolutize base-dir)) (str (fs/absolutize data-dir))))
+        (let [m (try (edn/read-string (slurp added)) (catch Exception _ {}))]
+          (doseq [[k f] [[:channels "kids-channels.txt"] [:titles "kids-titles.txt"]]
+                  :let [to (str data-dir "/" f)
+                        have (set (map str/lower-case (read-list to)))
+                        new (remove #(have (str/lower-case %)) (sort (get m k)))]
+                  :when (seq new)]
+            (spit to (str (str/join "\n" (concat (read-list to) new)) "\n"))))
+        (fs/delete added)
+        (println "data: merged" added "into" data-dir)))))
+
+(migrate-data!)
+
 (def config
   (merge {:port 7700 :cdp-port 9222 :people [] :chrome nil :chrome-flags [] :profile-dir nil}
-         (try (edn/read-string (slurp (str base-dir "/config.edn"))) (catch Exception _ {}))))
+         (try (edn/read-string (slurp (str config-dir "/config.edn"))) (catch Exception _ {}))))
 
 ;; A :people entry is a name, or a map {:name "Chris" :reading? true}
 ;; (2026-10-16). Reading is offered only to those with :reading?, or to
@@ -83,7 +144,7 @@
 
 ;; The last page read, kept on disk so a fresh Chrome (or a restarted server)
 ;; gets it back.
-(def state-file (str base-dir "/state.edn"))
+(def state-file (str data-dir "/state.edn"))
 
 (defn load-state [] (try (read-string (slurp state-file)) (catch Exception _ {})))
 
@@ -278,8 +339,8 @@
   (mark-clean-exit!)
   (name-profile!)
   (apply p/process
-         {:out (java.io.File. (str base-dir "/chrome.log"))
-          :err (java.io.File. (str base-dir "/chrome.err"))
+         {:out (java.io.File. (str log-dir "/chrome.log"))
+          :err (java.io.File. (str log-dir "/chrome.err"))
           :extra-env {"XDG_RUNTIME_DIR" runtime-dir
                       "WAYLAND_DISPLAY" (or (System/getenv "WAYLAND_DISPLAY") "wayland-0")
                       "DISPLAY" (or (System/getenv "DISPLAY") ":0")
@@ -1156,32 +1217,27 @@
 ;; Fish videos (2026-11-10): told by their title, since YouTube files them under
 ;; five different categories. Watched again and again, like songs.
 ;; Children's videos (2026-11-14). YouTube doesn't mark them anywhere the page
-;; shows, so: a channel in kids-channels.txt (beside this file), or a title or
-;; channel name with a children's word. A new channel with none of the words
-;; gets through until it is added to the file.
-(def kids-channels
-  (try (set (map str/lower-case (remove str/blank? (str/split-lines (slurp (str base-dir "/kids-channels.txt"))))))
-       (catch Exception _ #{})))
+;; shows, so: a channel in kids-channels.txt (in the data folder, data-dir), or a
+;; title or channel name with a children's word. A new channel with none of the
+;; words gets through until it is added to the file (by hand, or with 🧒).
+(def kids-channels-file (str data-dir "/kids-channels.txt"))
 (def kids-words #"(?i)nursery|kids|kid's|toddler|baby|babies|lullab|preschool|children|blippi|cocomelon|peppa|bluey|pinkfong|ms rachel|sesame")
-;; Netflix children's shows (2026-12-07): a show in kids-titles.txt (beside this
-;; file), matched as whole words in the show's name ("Barbie" catches "Barbie
+;; Netflix children's shows (2026-12-07): a show in kids-titles.txt (in the data
+;; folder), matched as whole words in the show's name ("Barbie" catches "Barbie
 ;; Dolphin Magic"), or a children's word. Netflix's own kids marking isn't
 ;; read: the player data doesn't carry it reliably.
-(def kids-titles
-  (try (vec (map str/lower-case (remove str/blank? (map str/trim (str/split-lines (slurp (str base-dir "/kids-titles.txt")))))))
-       (catch Exception _ [])))
-;; The 🧒 button's additions (2026-12-07): what is on now, added from the phone,
-;; is kept on the TV only, in kids-added.edn (gitignored, so a deploy's git pull
-;; never meets it), and read together with the two lists in git.
-(def kids-added-file (str base-dir "/kids-added.edn"))
-(def kids-added
-  "{:channels #{lower-case} :titles #{lower-case}} added with the 🧒 button."
-  (atom (try (edn/read-string (slurp kids-added-file)) (catch Exception _ {:channels #{} :titles #{}}))))
+(def kids-titles-file (str data-dir "/kids-titles.txt"))
+;; Both lists are working data, not code (2026-12-07): the 🧒 button writes
+;; straight into them, so they live in the data folder, never in git.
+(def kids-lists
+  "{:channels #{lower-case} :titles [lower-case]}, as the two files hold them."
+  (atom {:channels (set (map str/lower-case (read-list kids-channels-file)))
+         :titles   (vec (map str/lower-case (read-list kids-titles-file)))}))
 
 (defn kids-title? [s]
   (let [s (str/lower-case (str s))]
     (boolean (some #(re-find (re-pattern (str "\\b" (java.util.regex.Pattern/quote %) "\\b")) s)
-                   (concat kids-titles (:titles @kids-added))))))
+                   (:titles @kids-lists)))))
 (def kids-block "A children's video paused under an adult's name: {:at ms :title}." (atom nil))
 ;; Chris, 2026-12-07: the 🧒 press FADES what is on, whatever the name, rather
 ;; than stopping it: once it is on, Zyra is already watching, and a sudden stop
@@ -1202,8 +1258,7 @@
                   (= (:name f) (str/lower-case (str/trim (str name))))))))
 
 (defn kids? [{:keys [title channel show]}]
-  (boolean (or (contains? kids-channels (str/lower-case (str channel)))
-               (contains? (:channels @kids-added) (str/lower-case (str channel)))
+  (boolean (or (contains? (:channels @kids-lists) (str/lower-case (str channel)))
                (kids-title? show) (kids-title? title)
                (re-find kids-words (str title " " channel " " show)))))
 
@@ -1212,10 +1267,14 @@
    channel; Netflix: its show. Returns what was added, or nil."
   [kind name]
   (when-not (str/blank? (str name))
-    (let [k ({"channel" :channels "title" :titles} kind)]
-      (swap! kids-added update k (fnil conj #{}) (str/lower-case (str/trim name)))
-      (spit kids-added-file (pr-str @kids-added))
-      (str/trim name))))
+    (let [k    ({"channel" :channels "title" :titles} kind)
+          f    ({"channel" kids-channels-file "title" kids-titles-file} kind)
+          name (str/trim name)
+          lc   (str/lower-case name)]
+      (when-not (some #{lc} (map str/lower-case (read-list f)))
+        (spit f (str name "\n") :append true))
+      (swap! kids-lists update k #(if (some #{lc} %) % (conj % lc)))
+      name)))
 
 ;; Blippi is out: "Blippi Visits an Aquarium" is Blippi, not fish. And only
 ;; videos over an hour: those are the calm fish tanks; the short ones are busy
@@ -2852,7 +2911,7 @@ new QRCode(document.getElementById('gh'),{text:'" repo-url "',width:300,height:3
 ;; found once with ffprobe and kept in video-codecs.edn.
 
 (def videos-dir (some-> (:videos-dir config) io/file))
-(def codecs-file (str base-dir "/video-codecs.edn"))
+(def codecs-file (str data-dir "/video-codecs.edn"))
 (def video-codecs "{rel codec} for each video probed." (atom (try (read-string (slurp codecs-file)) (catch Exception _ {}))))
 
 (defn video-codec [rel]
@@ -3486,7 +3545,7 @@ showNow();
 (def ph-files-file
   "Settings for single photos and videos, by :rel: {rel {:rotate 90}}.
    Its own file, not state.edn, so it reads and edits easily by hand."
-  (str base-dir "/photos.edn"))
+  (str data-dir "/photos.edn"))
 
 (def ph-files
   (atom (try (read-string (slurp ph-files-file)) (catch Exception _ {}))))

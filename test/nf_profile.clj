@@ -13,6 +13,7 @@
                           {:name "Rica"}
                           {:name "Zyra" :child? true :netflix-profile "Kids"}]}))
   (fs/copy src (str dir "/tvremote.clj"))
+  (System/setProperty "tvremote.dir" dir)
   (load-file (str dir "/tvremote.clj"))
   (fs/delete-tree dir))
 (in-ns 'tvremote)

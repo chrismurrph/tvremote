@@ -1,9 +1,13 @@
-# Settings and state are per household
+# Settings and state are per household. Since 2026-12-07 they live in
+# ~/.config/tvremote and ~/.local/share/tvremote, not here; these lines stay
+# for older copies that still have them beside the code.
 config.edn
 deploy.env
 state.edn*
 chrome.log
 chrome.err
+photos.edn
+__pycache__/
 *.bak*
 
 # Our own notes: addresses and household details
@@ -11,5 +15,6 @@ TVREMOTE.md
 video-codecs.edn
 probes/
 
-# The 🧒 button's additions to the children's lists, kept on the TV only
+# Before 2026-12-07 the 🧒 button's additions were kept here; the remote now
+# merges any such file into the lists in ~/.local/share/tvremote at start.
 kids-added.edn

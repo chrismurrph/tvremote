@@ -10,13 +10,16 @@
   (spit (str test-dir "/config.edn")
         (pr-str {:cdp-port 9333
                  :people [{:name "Chris"} {:name "Rica"} {:name "Zyra" :child? true :fade-min 15}]}))
-  (doseq [f ["tvremote.clj" "kids-channels.txt" "kids-titles.txt"]]
-    (when (fs/exists? (str root "/" f)) (fs/copy (str root "/" f) (str test-dir "/" f))))
+  (fs/copy (str root "/tvremote.clj") (str test-dir "/tvremote.clj"))
+  ;; The lists are data on the TV, not in git (2026-12-07): a small stand-in here.
+  (spit (str test-dir "/kids-channels.txt") "Super Simple Songs - Kids Songs\nCocomelon - Nursery Rhymes\n")
+  (spit (str test-dir "/kids-titles.txt") "Masha and the Bear\nBarbie\n")
+  (System/setProperty "tvremote.dir" test-dir)
   (load-file (str test-dir "/tvremote.clj")))
 (in-ns 'tvremote)
 (require '[clojure.test :as t :refer [deftest is testing]] '[clojure.string :as str] '[babashka.fs :as fs])
 
-(def a-kids-channel (first (remove str/blank? (str/split-lines (slurp (str base-dir "/kids-channels.txt"))))))
+(def a-kids-channel (first (remove str/blank? (str/split-lines (slurp kids-channels-file)))))
 
 (defmacro quiet [& body] `(binding [*out* (java.io.StringWriter.)] ~@body))
 
@@ -100,8 +103,7 @@
     (is (not (tick-with "nf" "rica" {:show "The Whisper Man" :title "The Whisper Man"})))))
 
 (deftest kids-button
-  (testing "🧒 on Netflix under Rica's name: the show joins the list (kids-added.edn), and what is on FADES, it is not paused"
-    (reset! kids-added {:channels #{} :titles #{}})
+  (testing "🧒 on Netflix under Rica's name: the show joins kids-titles.txt, and what is on FADES, it is not paused"
     (reset! kids-fade nil) (reset! fade-clock {}) (reset! fade-shown 1.0)
     (let [paused (atom false) css (atom [])
           meta {:show "Gabby's Dollhouse" :title "Gabby's Dollhouse · E2"}]
@@ -123,7 +125,7 @@
         (is (some #(str/includes? % "brightness(0.5") @css) "the fade's CSS goes on")
         (quiet (kids-tick!))
         (is (not @paused) "still not paused"))
-      (is (contains? (:titles (clojure.edn/read-string (slurp kids-added-file))) "gabby's dollhouse"))
+      (is (some #{"Gabby's Dollhouse"} (str/split-lines (slurp kids-titles-file))))
       (is (kids? {:show "Gabby's Dollhouse"}))))
   (testing "a later phone play of the same show under Rica's name is refused"
     (let [calls (atom [])]
