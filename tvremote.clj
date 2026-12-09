@@ -678,9 +678,23 @@
   []
   (when-let [id @rv-id] (first (filter #(= id (:id %)) (targets)))))
 
+(def yt-shorts-shim
+  "On a /shorts/ page #movie_player is a hidden, idle player, and the Short
+   plays in a plain <video> (2026-12-09: a Short could not be paused or turned
+   down). This makes p a stand-in with the same calls, backed by the biggest
+   visible <video>, so every transport body and the status work unchanged."
+  "if(!ok&&location.pathname.startsWith('/shorts/')){
+     const sv=[...document.querySelectorAll('video')].filter(v=>v.offsetWidth*v.offsetHeight>0)
+       .sort((a,b)=>b.offsetWidth*b.offsetHeight-a.offsetWidth*a.offsetHeight)[0];
+     if(sv){ok=true;p={getPlayerState:()=>sv.ended?0:(sv.paused?2:1),pauseVideo:()=>sv.pause(),
+       playVideo:()=>{sv.play()},seekTo:s=>{sv.currentTime=s},getCurrentTime:()=>sv.currentTime,
+       getDuration:()=>sv.duration||0,getVolume:()=>sv.muted?0:sv.volume*100,
+       setVolume:x=>{sv.volume=x/100},unMute:()=>{sv.muted=false},
+       getVideoData:()=>({title:document.title.replace(/^\\(\\d+\\) /,'').replace(/ - YouTube$/,''),author:''})}}}")
+
 (defn yt-do [t body]
-  (js t (str "(()=>{const p=document.getElementById('movie_player');
-              const ok=p&&p.getPlayerState&&location.pathname==='/watch';" body "})()")))
+  (js t (str "(()=>{let p=document.getElementById('movie_player');
+              let ok=p&&p.getPlayerState&&location.pathname==='/watch';" yt-shorts-shim body "})()")))
 
 (def yt-status-js
   "const base={url:location.href};if(!ok)return base;
@@ -1589,7 +1603,8 @@
 ;; 2 paused, 5 cued, 0 ended: all count as not playing
 (def yt-paused-js "(()=>{const p=document.getElementById('movie_player');
   return (p&&p.getPlayerState&&location.pathname==='/watch')?[0,2,5].includes(p.getPlayerState()):null})()")
-(def yt-pause-js "(()=>{const p=document.getElementById('movie_player');if(p&&p.pauseVideo)p.pauseVideo();return true})()")
+(def yt-pause-js "(()=>{const p=document.getElementById('movie_player');if(p&&p.pauseVideo)p.pauseVideo();
+  if(location.pathname.startsWith('/shorts/'))document.querySelectorAll('video').forEach(v=>v.pause());return true})()")
 
 (defn hold-paused!
   "Wait for the player in tab t and keep it paused. Autoplay can start AFTER a
