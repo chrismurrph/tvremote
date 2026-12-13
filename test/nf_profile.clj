@@ -22,11 +22,16 @@
 (def tab {:id "nf" :type "page" :url "https://www.netflix.com/browse"})
 (def tiles [{:i 0 :name "Christopher"} {:i 1 :name "Raymond"} {:i 2 :name "Kids"}])
 
+(def ^:dynamic *ignore-clicks*
+  "How many profile clicks the fake Netflix ignores first, as the real one does
+   while its Who's watching? page is still loading (2026-12-13)."
+  0)
+
 (defn fake-tab
   "A Netflix tab on profile `active`. Every step is logged in calls, in order:
    [:navigate url] [:pick i] [:browse url] [:switch svc user] [:resume svc]."
   [active]
-  (let [calls (atom []) st (atom {:active active :gate false})]
+  (let [calls (atom []) st (atom {:active active :gate false :ignore-clicks *ignore-clicks*})]
     {:calls calls
      :redefs
      {#'wake-screen! (fn [] nil)
@@ -57,6 +62,9 @@
                (str/includes? s "userInfo")
                (if (:gate @st) {:gate true} {:gate false :name (:active @st)})
                (str/includes? s "(()=>!document.querySelector") (not (:gate @st))
+               (= s "document.readyState==='complete'") true
+               (and (str/includes? s ".click()") (pos? (or (:ignore-clicks @st) 0)))
+               (do (swap! st update :ignore-clicks dec) (swap! calls conj [:ignored-click]) true)
                (str/includes? s ".click()")
                (let [i (parse-long (second (re-find #"\]\[(\d+)\]" s)))]
                  (swap! calls conj [:pick i])
@@ -66,7 +74,8 @@
 
 (defmacro with-tab [[calls active] & body]
   `(let [f# (fake-tab ~active) ~calls (:calls f#)]
-     (with-redefs-fn (:redefs f#) (fn [] (binding [*out* (java.io.StringWriter.)] ~@body)))))
+     (with-redefs-fn (:redefs f#)
+       (fn [] (binding [*out* (java.io.StringWriter.) *profile-attempt-ms* 700] ~@body)))))
 
 (deftest unchanged-when-no-profile-to-switch
   (testing "someone with no :netflix-profile: browse just browses"
@@ -135,6 +144,32 @@
                  (pick-profile 0)
                  (is (not (some #{[:too-soon]} @calls)))
                  (is (= [[:pick 0] [:browse "https://www.netflix.com/browse"]] @calls))))))))
+
+(deftest clicks-again-when-netflix-ignores-the-first
+  (testing "the remote's own switch: a first click Netflix ignores is followed by another (2026-12-13: Kids kept, E102)"
+    (binding [*ignore-clicks* 1]
+      (with-tab [calls "Kids"]
+        (act "browse" {:u "chris"})
+        (is (= [gate [:ignored-click] [:pick 0] [:browse "https://www.netflix.com/browse"]]
+               (remove #{[:too-soon]} @calls)))
+        (is (not (some #{[:too-soon]} @calls))))))
+  (testing "the phone's pick: the same"
+    (binding [*ignore-clicks* 1]
+      (let [f (fake-tab "Kids") calls (:calls f)]
+        (with-redefs-fn (:redefs f)
+          (fn [] (binding [*out* (java.io.StringWriter.) *profile-attempt-ms* 700]
+                   (navigate tab "https://www.netflix.com/ProfilesGate")
+                   (reset! calls [])
+                   (pick-profile 0)
+                   (is (= [[:ignored-click] [:pick 0] [:browse "https://www.netflix.com/browse"]] @calls)))))))))
+
+(deftest a-switch-that-never-lands-stops-the-action
+  (testing "Netflix ignores every click: no Netflix action runs on the wrong profile, and the phone is told"
+    (binding [*ignore-clicks* 99]
+      (with-tab [calls "Kids"]
+        (is (thrown-with-msg? clojure.lang.ExceptionInfo #"didn't switch to Christopher"
+                              (act "resume" {:svc "nf" :i "0" :u "chris"})))
+        (is (= [gate [:ignored-click] [:ignored-click] [:ignored-click]] @calls))))))
 
 (deftest profile-missing
   (testing "their profile isn't on Who's watching?: nothing is clicked, the action still runs"

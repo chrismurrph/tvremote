@@ -553,15 +553,45 @@
        "&&String(netflix.reactContext.models.userInfo.data.name).trim().toLowerCase()==="
        (pr-str (str/lower-case want)) "}catch(e){return false}})()"))
 
-(defn pick-profile [i]
+(def ^:dynamic *profile-attempt-ms*
+  "How long one profile click gets to land before it is clicked again."
+  6000)
+
+(def profile-attempts "Clicks before a profile switch is given up." 3)
+
+(defn switch-nf-profile!
+  "The one way the remote changes Netflix profile (2026-12-13), for the
+   phone's pick and the remote's own switch alike. Tab t is on Who's
+   watching?. Waits for the page to be ready, clicks `want`'s tile, and
+   confirms the switch landed (profile-landed-js). A click Netflix ignored
+   (one sent while its page was still loading, 2026-12-13) is clicked again,
+   up to profile-attempts times. Returns the attempt it landed on. When it
+   never lands it throws, so no Netflix action runs on the wrong profile: the
+   phone gets the message. History: a fixed 2.5s wait (2026-12-04: tab
+   froze), then a wait whose timeout was taken as success (2026-12-02 and
+   2026-12-13: Kids kept, E102)."
+  [t want]
+  (let [same? #(= (str/lower-case want) (str/lower-case (str/trim (str %))))
+        tile  #(some (fn [p] (when (same? (:name p)) (:i p))) (js t profiles-js))]
+    (wait-for t "document.readyState==='complete'" 10000)
+    (loop [n 1]
+      (when-let [i (tile)]
+        (js t (str "(()=>{const a=[...document.querySelectorAll('[data-uia^=\"profile-selector+tile\"]')][" i "];
+               if(a){a.click();return true}return false})()")))
+      (cond
+        (wait-for t (profile-landed-js want) *profile-attempt-ms*) n
+        (< n profile-attempts) (recur (inc n))
+        :else (do (println "netflix profile: switch to" want "did not land after" n "clicks")
+                  (throw (ex-info (str "Netflix didn't switch to " want "'s profile — press again")
+                                  {::profile-failed true})))))))
+
+(defn pick-profile
+  "The phone's pick on Who's watching?: profile i, confirmed, then browse."
+  [i]
   (let [t    (tv-target)
         want (some #(when (= i (:i %)) (:name %)) (js t profiles-js))]
-    (js t (str "(()=>{const a=[...document.querySelectorAll('[data-uia^=\"profile-selector+tile\"]')][" i "];
-               if(a){a.click();return true}return false})()"))
-    ;; Was a fixed 2.5s; on 2026-12-04 the browse and the last show's load
-    ;; went in mid-switch and the tab froze. Now: wait for the switch to land.
     (if want
-      (wait-for t (profile-landed-js want) 20000)
+      (switch-nf-profile! t want)
       (Thread/sleep 2500))
     (browse (str nf "/browse"))))
 
@@ -600,15 +630,12 @@
           (Thread/sleep 800))
         (if-let [i (when (= "profiles" (wait-for t kind-js 15000))
                      (some #(when (same? (:name %)) (:i %)) (js t profiles-js)))]
-          (do (println "netflix profile:" (or (:name now) "Who's watching?") "->" want "for" user)
-              (js t (str "(()=>{const a=[...document.querySelectorAll('[data-uia^=\"profile-selector+tile\"]')][" i "];
-               if(a){a.click();return true}return false})()"))
-              ;; Wait until Netflix really is on the new profile, not just until
-              ;; the tiles go: the click starts a switch that ends in a page
-              ;; load, and an action sent before that lands stays on the old
-              ;; profile (2026-12-02: Kids kept, E102).
-              (wait-for t (profile-landed-js want) 20000)
-              true)
+          (let [n (switch-nf-profile! t want)]
+            ;; logged once it has landed, not before the click (2026-12-13:
+            ;; the log said switched when Netflix had ignored the click)
+            (println "netflix profile:" (or (:name now) "Who's watching?") "->" want "for" user
+                     (str "(click " n ")"))
+            true)
           (println "netflix profile: no" want "on Who's watching? for" user))))))
 
 ;; ---------------------------------------------------------------- YouTube
@@ -2413,7 +2440,11 @@ new QRCode(document.getElementById('gh'),{text:'" repo-url "',width:300,height:3
                 (and (= "switch" action) (= "nf" (:to q)))
                 (and (= "resume" action) (= "nf" (:svc q))))
         (try (ensure-nf-profile! @t (user-of q))
-             (catch Exception e (println "netflix profile:" (ex-message e)))))
+             (catch Exception e
+               ;; a switch that didn't land stops the action: the phone says so
+               (if (::profile-failed (ex-data e))
+                 (throw e)
+                 (println "netflix profile:" (ex-message e))))))
       (case action
         ("toggle" "seek" "volume" "skip" "full")
         (cond
