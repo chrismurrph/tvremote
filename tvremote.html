@@ -693,7 +693,8 @@ function setShiftWide(s){var off=!s.wide;document.getElementById('shiftw').disab
 // video (:own-video, 2026-11-21), so the 🎬 Videos list isn't needed for it.
 function setOwnVideo(s){document.getElementById('pvplay').style.display=s['own-video']?'':'none';}
 // 🧒 under ⋯ More (2026-12-07): only while something is on Netflix or YouTube
-function setKidsRow(s){document.getElementById('kidsrow').style.display=((s.service==='yt'||s.service==='nf')&&/\/watch/.test(s.url||''))?'':'none';}
+// 2026-12-16: the 🧒 label says when what is on is already marked, so a press shows it took (a press is not a toggle)
+function setKidsRow(s){document.getElementById('kidsrow').style.display=((s.service==='yt'||s.service==='nf')&&/\/watch/.test(s.url||''))?'':'none';var k=document.getElementById('kidsbtn'),m=!!s['kids-marked'];k.textContent=m?'✓ Marked as children\'s video':'🧒 This is a children\'s video';k.disabled=m;}
 function kidsAdd(b){flash(b,'busy');
   call('kids-add').then(function(r){flash(b,r.ok?'done':'fail',900);
     msg(r.ok?('🧒 Fading it now. '+(r.kind==='channel'?'The channel ':'')+r.added+' is on the children\'s list'):(r.error||''));setTimeout(poll,400);})

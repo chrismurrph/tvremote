@@ -1286,17 +1286,36 @@
 ;; paused by kids-tick! for that name; it fades, as Zyra's fade does. New plays
 ;; of it under another name are refused as usual.
 (def kids-fade
-  "The 🧒 press: {:user :kind \"title\"|\"channel\" :name lower-case}. While the
-   same name watches the same show (Netflix) or channel (YouTube), it fades
-   instead of being paused. Cleared when either changes."
-  (atom nil))
+  "The 🧒 press: {:user :kind \"title\"|\"channel\" :name lower-case}. Held
+   (2026-12-16): it covers whatever that person watches next by itself
+   (autoplay, Up next, the next episode), whatever its channel or show, so it
+   keeps fading instead of being paused. Before, it covered only the marked
+   channel, and an autoplay to another one put the picture back to full
+   brightness for 30 minutes. Ended by a deliberate act (end-kids-fade!): a
+   play from the phone, a change of person, or the fade's reset time with
+   nothing on. Saved in state.edn, so a server restart keeps it."
+  (atom (:kids-fade (load-state))))
 
 (defn kids-fade-for?
-  "Whether the 🧒 fade covers `user` watching `kind` `name` now."
-  [user kind name]
+  "Whether the 🧒 fade covers `user` now. The held fade covers anything they
+   watch; `kind` and `name` are kept for the callers' sake."
+  [user _kind _name]
   (let [f @kids-fade]
-    (boolean (and f (= user (:user f)) (= kind (:kind f))
-                  (= (:name f) (str/lower-case (str/trim (str name))))))))
+    (boolean (and f (= user (:user f))))))
+
+(defn start-kids-fade!
+  "The 🧒 press: hold the children's fade for `user`, saved in state.edn."
+  [f]
+  (reset! kids-fade f)
+  (update-state! #(assoc % :kids-fade f)))
+
+(defn end-kids-fade!
+  "End the held 🧒 fade, saying why in the log."
+  [why]
+  (when-let [f @kids-fade]
+    (println "children: fade for" (:user f) "ended -" why)
+    (reset! kids-fade nil)
+    (update-state! #(dissoc % :kids-fade :kids-fade-clock))))
 
 (defn kids? [{:keys [title channel show]}]
   (boolean (or (contains? (:channels @kids-lists) (str/lower-case (str channel)))
@@ -1396,7 +1415,12 @@
       ;; for ✥ Shift: ◀ and ▶ are greyed out unless the page is wider than the screen
       (#{"page" "rl"} svc)  (assoc :wide (page-wide?))
       ;; for ▶ Play this page's video: shown only when the page has its own video
-      (= "page" svc)        (assoc :own-video (page-own-video?)))))
+      (= "page" svc)        (assoc :own-video (page-own-video?))
+      ;; for the 🧒 label: what is on is already a children's video (2026-12-16)
+      (#{"yt" "nf"} svc)    (as-> m (if (kids? {:title (:title m) :show (:show m)
+                                                 :channel (when (= "yt" svc) (:picked m))})
+                                      (assoc m :kids-marked true)
+                                      m)))))
 
 ;; ---------------------------------------------------------------- Watching
 ;; One current service — "nf", "yt" or "page" — and, for the two players, what
@@ -2611,6 +2635,10 @@ new QRCode(document.getElementById('gh'),{text:'" repo-url "',width:300,height:3
         (str/starts-with? uri "/act/")
         (let [action (subs uri 5)
               r      (act action (query req))]
+          ;; a deliberate pick that went through ends the held 🧒 fade
+          ;; (2026-12-16); an autoplay doesn't, and nor does a refused play
+          (when (and (:ok r) (#{"play" "yt-play" "resume" "switch" "page-video"} action))
+            (end-kids-fade! (str "a phone " action)))
           ;; after every press, so the window never stays out of full screen
           (when-not (= "close-all" action)
             (future (try (ensure-fullscreen!) (catch Exception _ nil))))
@@ -3300,6 +3328,7 @@ showNow();
   (let [uri (:uri req)
         u   (when (str/starts-with? uri "/act/") (user-of (query req)))]
     (when (and u (not= u @tv-who))
+      (end-kids-fade! (str "the person changed to " u))
       (reset! tv-who u)
       (update-state! #(assoc % :tv-who u)))
     (let [res (handler-9 req)]
@@ -3811,8 +3840,6 @@ showNow();
   (when-let [pl (current-player)]
     (when (player-playing? pl)
       (let [m (try (js (:t pl) nf-meta-js) (catch Exception _ nil))]
-        (when (and m @kids-fade (not (kids-fade-for? @tv-who "title" (:show m))))
-          (reset! kids-fade nil))
         (when (and m (kids? {:title (:title m) :show (:show m)})
                    (not (kids-fade-for? @tv-who "title" (:show m))))
           (player-do (:t pl) "if(p&&!p.isPaused())p.pause();return true")
@@ -3825,8 +3852,6 @@ showNow();
   (when (and (seq child-people) (= "yt" @service) (not (child-people @tv-who)))
     (when-let [pl (current-player)]
       (let [info (yt-do (:t pl) "return ok?{title:p.getVideoData().title,channel:p.getVideoData().author,d:p.getDuration(),playing:[1,3].includes(p.getPlayerState())}:null")]
-        (when (and info @kids-fade (not (kids-fade-for? @tv-who "channel" (:channel info))))
-          (reset! kids-fade nil))
         (when (and info (:playing info) (kids? info)
                    (not (fish? {:title (:title info) :dur-s (:d info)}))
                    (not (kids-fade-for? @tv-who "channel" (:channel info))))
@@ -3873,13 +3898,21 @@ showNow();
                               (> (- now (or last now)) (:reset-ms cfg)) 0
                               :else watched)]
                 (swap! fade-clock assoc u {:watched watched :last (if counts now last)})
+                ;; the held 🧒 fade: ended by its reset time with nothing on, and
+                ;; its clock saved, so a restart picks it up (2026-12-16)
+                (when (and @kids-fade (= u (:user @kids-fade)) (not (get fade-people u)))
+                  (when (and (not counts) (> (- now (or last now)) (:reset-ms cfg)))
+                    (end-kids-fade! "nothing on for the reset time")))
                 (max 0.0 (- 1.0 (/ (double watched) (:fade-ms cfg))))))
         b   (/ (Math/round (* 100 b)) 100.0)]
     (when (or (< b 0.999) (not= b @fade-shown))
       (doseq [t (filter #(and (= "page" (:type %)) (or (on-site? "netflix.com" %) (on-site? "youtube.com" %))) (targets))]
         (try (js t (fade-js b)) (catch Exception _ nil))))
     (when (not= (quot (* 10 @fade-shown) 1) (quot (* 10 b) 1))
-      (println "fade:" (or u "-") (str (Math/round (* 100 b)) "%")))
+      (println "fade:" (or u "-") (str (Math/round (* 100 b)) "%"))
+      ;; the held 🧒 fade's clock, saved at each 10% step for a restart (2026-12-16)
+      (when (and @kids-fade (= u (:user @kids-fade)))
+        (update-state! #(assoc % :kids-fade-clock (get @fade-clock u)))))
     (reset! fade-shown b)))
 
 ;; ---------------------------------------------------------------- switcher tag
@@ -3982,7 +4015,7 @@ showNow();
                     [nil nil])]
     (if-let [added (and kind (add-kids! kind nm))]
       (do (println "children: added" kind (pr-str added) "- fading it for" (or @tv-who "-"))
-          (reset! kids-fade {:user @tv-who :kind kind :name (str/lower-case added)})
+          (start-kids-fade! {:user @tv-who :kind kind :name (str/lower-case added)})
           (try (fade-tick!) (catch Exception _ nil))
           {:ok true :added added :kind kind})
       {:ok false :error "Nothing on Netflix or YouTube to add"})))
@@ -4047,6 +4080,9 @@ showNow();
   (reset! ph-id (:ph-id (load-state)))
   (reset! ph-at (:ph-at (load-state)))
   (reset! tv-who (:tv-who (load-state)))
+  ;; a held 🧒 fade survives a restart, with how far it had got (2026-12-16)
+  (when-let [c (and @kids-fade (:kids-fade-clock (load-state)))]
+    (swap! fade-clock assoc (:user @kids-fade) (assoc c :last (System/currentTimeMillis))))
   (reset! convert-off-until (or (:convert-off-until (load-state)) 0))
   (reset! person-volume (or (:volume (load-state)) {}))
   (when (and input-lock? (:input-locked (load-state))) (lock-input!))

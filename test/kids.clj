@@ -53,7 +53,7 @@
   "kids-tick! on `svc` under `who`, the playing item `info`. Returns whether it paused."
   [svc who info]
   (let [paused (atom false)]
-    (reset! service svc) (reset! tv-who who) (reset! kids-block nil)
+    (reset! service svc) (reset! tv-who who) (reset! kids-block nil) (reset! kids-fade nil)
     (with-redefs [current-player (fn [] (if (= svc "yt") {:t {:id "yt"} :yt true} {:t {:id "nf"}}))
                   yt-do (fn [_ body] (if (str/includes? body "pauseVideo") (reset! paused true)
                                          (assoc info :playing true :d 600)))
@@ -131,7 +131,8 @@
     (let [calls (atom [])]
       (with-redefs-fn (yt-stubs calls)
         (fn [] (quiet (is (= false (:ok (act "play" {:id "1" :t "Gabby's Dollhouse" :u "rica"})))))))))
-  (testing "another show comes on under Rica's name: the fade ends, and a children's one is paused as usual"
+  (testing "another show comes on by itself under Rica's name: the fade HOLDS, and it is not paused (2026-12-16)"
+    (reset! kids-fade {:user "rica" :kind "title" :name "gabby's dollhouse"})
     (let [paused (atom false)]
       (reset! service "nf") (reset! tv-who "rica")
       (with-redefs [current-player (fn [] {:t {:id "nf"}})
@@ -139,8 +140,8 @@
                     player-do (fn [_ body] (when (str/includes? body "pause()") (reset! paused true)) true)
                     player-playing? (fn [_] true)]
         (quiet (kids-tick!)))
-      (is (nil? @kids-fade))
-      (is @paused)))
+      (is (some? @kids-fade))
+      (is (not @paused))))
   (testing "🧒 on YouTube adds the channel and fades, not pauses"
     (reset! service "yt") (reset! tv-who "rica")
     (let [paused (atom false)]
@@ -156,6 +157,73 @@
   (testing "nothing playing: refused"
     (reset! service "page")
     (is (= false (:ok (quiet (kids-add!)))))))
+
+(defn yt-tick
+  "kids-tick! then fade-tick! on YouTube under `who`, `info` playing.
+   Returns {:paused bool :css [fade CSS sent]}."
+  [who info]
+  (let [paused (atom false) css (atom [])]
+    (reset! service "yt") (reset! tv-who who)
+    (with-redefs [current-player (fn [] {:t {:id "yt"} :yt true})
+                  targets (fn [] [{:id "yt" :type "page" :url "https://www.youtube.com/watch?v=abcdefghijk"}])
+                  yt-do (fn [_ body] (cond (str/includes? body "pauseVideo") (reset! paused true)
+                                           (str/includes? body "author:null") (:channel info)
+                                           :else (assoc info :playing true :d 600)))
+                  js (fn [_ s] (when (str/includes? s "tvr-fade") (swap! css conj s)) true)
+                  player-playing? (fn [_] true)]
+      (quiet (kids-tick!) (fade-tick!)))
+    {:paused @paused :css @css}))
+
+(deftest held-fade
+  (testing "🧒, then YouTube moves on by itself to another channel: the fade holds and keeps darkening (2026-12-16: it went back to full brightness for 30 min)"
+    (reset! kids-fade nil) (reset! fade-clock {}) (reset! fade-shown 1.0)
+    (yt-tick "rica" {:title "Cooking Challenge" :channel "Multi DO Challenge Japanese"})
+    (with-redefs [current-player (fn [] {:t {:id "yt"} :yt true}) targets (fn [] [])
+                  yt-do (fn [_ body] (if (str/includes? body "author:null") "Multi DO Challenge Japanese" true))]
+      (is (:ok (quiet (kids-add!)))))
+    (swap! fade-clock assoc "rica" {:watched (* 9 60000) :last (System/currentTimeMillis)})
+    (let [r (yt-tick "rica" {:title "If Everything We Touch Comes Alive!" :channel "im_siowei"})]
+      (is (some? @kids-fade) "the fade is still on")
+      (is (not (:paused r)) "the autoplayed video is not paused")
+      (is (some #(str/includes? % "brightness(0.4") (:css r)) "still dark, not back to full brightness")))
+  (testing "a children's video that autoplays after it is not paused either: it fades"
+    (is (not (:paused (yt-tick "rica" {:title "Peppa Pig full episodes" :channel "x"})))))
+  (testing "a deliberate play from the phone ends the held fade"
+    (let [calls (atom [])]
+      (with-redefs-fn (merge (yt-stubs calls) {#'ensure-fullscreen! (fn [] nil)})
+        (fn [] (quiet (handler {:uri "/act/yt-play" :query-string "id=abcdefghijk&t=Mearsheimer&u=rica"})))))
+    (is (nil? @kids-fade)))
+  (testing "a refused play (a children's video under Rica's name) does not end it"
+    (reset! kids-fade {:user "rica" :kind "channel" :name "im_siowei"})
+    (let [calls (atom [])]
+      (with-redefs-fn (merge (yt-stubs calls) {#'ensure-fullscreen! (fn [] nil)})
+        (fn [] (quiet (handler {:uri "/act/yt-play" :query-string "id=abcdefghijk&t=Peppa%20Pig&u=rica"})))))
+    (is (some? @kids-fade)))
+  (testing "a change of person ends it too"
+    (reset! kids-fade {:user "rica" :kind "channel" :name "im_siowei"})
+    (with-redefs [handler-9 (fn [_] {:status 200 :body "{}"})]
+      (quiet (handler-10 {:uri "/act/who" :query-string "u=chris"})))
+    (is (nil? @kids-fade)))
+  (testing "the held fade is saved, so a server restart keeps it"
+    (reset! kids-fade nil) (reset! tv-who "rica")
+    (with-redefs [current-player (fn [] {:t {:id "yt"} :yt true}) targets (fn [] [])
+                  yt-do (fn [_ body] (if (str/includes? body "author:null") "im_siowei" true))]
+      (quiet (kids-add!)))
+    (is (= "rica" (get-in (load-state) [:kids-fade :user])))))
+
+(deftest kids-marked-in-status
+  (testing "/status says when what is on is already on the children's list, for the 🧒 label"
+    (with-redefs [status (fn [] {:chrome true :service "yt" :title "Any video" :picked a-kids-channel})
+                  recent (fn [& _] []) yt-gone-ids (fn [& _] [])]
+      (reset! service "yt")
+      (is (:kids-marked (status-2 "rica"))))
+    (with-redefs [status (fn [] {:chrome true :service "yt" :title "Mearsheimer" :picked "Glenn Diesen"})
+                  recent (fn [& _] []) yt-gone-ids (fn [& _] [])]
+      (is (not (:kids-marked (status-2 "rica")))))
+    (with-redefs [status (fn [] {:chrome true :service "nf" :title "Masha and the Bear · E1" :show "Masha and the Bear"})
+                  recent (fn [& _] []) yt-gone-ids (fn [& _] [])]
+      (reset! service "nf")
+      (is (:kids-marked (status-2 "rica"))))))
 
 (let [{:keys [fail error test pass]} (t/run-tests 'tvremote)]
   (fs/delete-tree base-dir)
