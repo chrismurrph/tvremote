@@ -25,7 +25,7 @@ h2{font-size:15px;color:var(--soft);font-weight:600;margin:22px 0 8px}
 button{font:inherit;color:var(--fg);background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 6px;cursor:pointer;transition:background .15s,transform .08s}
 button:active{transform:scale(.96)}
 button:disabled{opacity:.4;cursor:default}
-/* greyed while the TV is busy with a press, or (all but Start) while Chrome is down */
+/* greyed while the TV is busy with a press, or (all but the name, Start, Close others, lock and shut down) while Chrome is down */
 /* and everything but the names until the phone knows who holds it */
 /* .bt (Lost Switcher) needs neither Chrome nor the screen (the TV computer beeps the tag), so it stays live */
 body.nowho button:not(#whobtns button):not(.bt),body.nowho input:not(#whoname){opacity:.4;pointer-events:none}
@@ -344,7 +344,7 @@ var locked=false; // the TV computer's keyboard and mouse are locked (from /stat
 var sharing=false; // the TV is showing Share's QR code (from /status, so every phone sees it)
 // Off the home Wi-Fi a request to the TV's LAN address can hang rather than fail,
 // so a poll gives up after 4s and the page goes into body.offline (red banner,
-// everything greyed) until a poll answers again.
+// everything but Lost Switcher greyed) until a poll answers again.
 var offline=false,polling=false;
 function setOffline(b){offline=b;document.body.classList.toggle('offline',b);}
 function poll(){
