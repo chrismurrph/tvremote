@@ -1369,16 +1369,39 @@
   [w]
   (boolean (and (:last? w) (yt-done? w))))
 
+;; Recent's control (2026-12-21), on the phone's Recent line, kept per person
+;; and service (state.edn :recent-filter {user {svc value}}). YouTube: Off (no
+;; list), Music (YouTube's "Music" category, music?), Other (the rest, entries
+;; with no category too); nothing saved = everything, as before. Netflix: Off
+;; (no list) or On, the default. Reading has none.
+(def recent-filters {"yt" #{"off" "music" "other"} "nf" #{"off" "on"}})
+
+(def recent-filter-defaults {"yt" "all" "nf" "on"})
+
+(defn recent-filter-of
+  "user's Recent setting for svc (\"yt\" or \"nf\"): a saved value, else the
+   default (\"all\" for YouTube, \"on\" for Netflix). nil for any other svc."
+  [user svc]
+  (when-let [ok (recent-filters svc)]
+    (or (ok (get-in (load-state) [:recent-filter user svc])) (recent-filter-defaults svc))))
+
 (defn shown-history
   "user's history for k (:nf :yt :page) as Recent shows it: without what was
    ✕'d (:hidden) or watched to the end. Those stay in the history, so Up next
-   still leaves them out (2026-10-22). Recent and resume! both use this, so a
-   tap's index points at the line the phone shows."
+   still leaves them out (2026-10-22). Only what the person's Recent setting
+   lets through (recent-filter-of, 2026-12-21): nothing when it is Off. Recent
+   and resume! both use this, so a tap's index points at the line the phone
+   shows."
   [user k]
-  (cond->> (remove :hidden (get-in (load-state) [:history user k]))
-    ;; music is for hearing again: a favourite stays (2026-10-23)
-    (= k :yt) (remove #(and (yt-done? %) (not (loop-kind %))))
-    (= k :nf) (remove nf-done?)))
+  (let [f (recent-filter-of user ({:yt "yt" :nf "nf"} k))]
+    (if (= f "off")
+      ()
+      (cond->> (remove :hidden (get-in (load-state) [:history user k]))
+        ;; music is for hearing again: a favourite stays (2026-10-23)
+        (= k :yt) (remove #(and (yt-done? %) (not (loop-kind %))))
+        (= k :nf) (remove nf-done?)
+        (= f "music") (filter music?)
+        (= f "other") (remove music?)))))
 
 (defn recent
   "user's Recent for the service svc shows under: all of it (up to the
@@ -1405,6 +1428,7 @@
               (status))
       (seq (:levels trail)) (assoc :trail trail)
       user                  (assoc :recent (recent user svc))
+      user                  (assoc :recent-filter {"yt" (recent-filter-of user "yt") "nf" (recent-filter-of user "nf")})
       ;; the person's done YouTube videos, so the phone drops them from a list on screen
       user                  (assoc :gone (vec (yt-gone-ids user)))
       (#{"page" "rl"} svc)  (merge (let [b (zoom-of user) l (and (= "rl" svc) (rl-target))]
@@ -2454,7 +2478,7 @@ new QRCode(document.getElementById('gh'),{text:'" repo-url "',width:300,height:3
   (wake-screen!)
   ;; before GNOME's re-blank 15s after a wake with no real input (2026-10-22)
   (try (keep-awake! true) (catch Exception _ nil))
-  (if (and (not (chrome-up?)) (not (#{"start" "close-all" "input-lock"} action)))
+  (if (and (not (chrome-up?)) (not (#{"start" "close-all" "input-lock" "recent-filter"} action)))
     {:ok false :error "Chrome isn't running — press Start"}
     ;; looked up only when used: finding it opens a Netflix tab if there's none
     (let [t (delay (tv-target))]
@@ -2510,6 +2534,12 @@ new QRCode(document.getElementById('gh'),{text:'" repo-url "',width:300,height:3
                            {:ok ok}))
         "resume"     (resume! (:svc q) (user-of q) (parse-long (:i q)) (:k q))
         "forget"     (forget! (:svc q) (user-of q) (:key q))
+        "recent-filter" (if (and (user-of q) ((get recent-filters (:svc q) #{}) (:v q)))
+                          (do (update-state! #(assoc-in % [:recent-filter (user-of q) (:svc q)] (:v q)))
+                              {:ok true :recent-filter (:v q)})
+                          {:ok false :error (if (= "nf" (:svc q))
+                                              "Netflix's Recent is Off or On"
+                                              "YouTube's Recent is Off, Music or Other")})
         "keep"       (if (barred? no-keep-people (user-of q))
                        {:ok false :error "Keep this is turned off for you"}
                        (keep! (:svc q) (user-of q)))
@@ -3526,6 +3556,62 @@ showNow();
              (nudge-pointer!)))
          (catch Exception _ nil))))
 
+;; Code boxes with language tabs (2026-12-19): on a reading page, a box that
+;; offers the same code in several languages shows the first of
+;; :code-languages it has (Chris: Clojure, then Java, then JavaScript). The
+;; script presses the box's own tab, so what shows is the author's code, never a
+;; translation. General, not per site: a tab is a short button, [role=tab], li,
+;; label or same-page link near a <pre>, named by its text or its
+;; data-lang/data-language/data-value/aria-label/title, compared whole (Java is
+;; never JavaScript). It needs a sibling tab, so a lone "Java" link is not a box.
+;; A box is pressed once (data-tvr-code), so the tick catches boxes that load late.
+
+(def code-languages
+  "Tab preference for code boxes, first match wins. config.edn :code-languages."
+  (vec (or (:code-languages config) ["Clojure" "Java" "JavaScript"])))
+
+(def code-tabs-js
+  "A JS function of the preference list. Presses the preferred tab in each code
+   box not yet done, and answers how many it pressed."
+  "(prefs)=>{
+   const norm=s=>String(s||'').replace(/\\s+/g,' ').trim().toLowerCase();
+   const alias={javascript:['javascript','js'],typescript:['typescript','ts'],
+     clojure:['clojure','clj'],clojurescript:['clojurescript','cljs']};
+   const want=prefs.map(p=>alias[norm(p)]||[norm(p)]);
+   const names=el=>[el.textContent,el.getAttribute('data-lang'),el.getAttribute('data-language'),
+     el.getAttribute('data-value'),el.getAttribute('aria-label'),el.getAttribute('title')].map(norm).filter(Boolean);
+   const tabby=el=>!el.closest('pre,code')&&el.textContent.trim().length<=24&&
+     (el.tagName!=='A'||(el.getAttribute('href')||'#').startsWith('#'));
+   const rank=el=>el.matches('[role=tab]')?0:el.tagName==='BUTTON'?1:2;
+   const on=el=>['aria-selected','aria-pressed','aria-checked'].some(a=>el.getAttribute(a)==='true')||
+     /(^|[ _-])(active|selected|current|checked)($|[ _-])/i.test(typeof el.className==='string'?el.className:'');
+   const siblings=el=>el.parentElement&&[...el.parentElement.children].filter(c=>c!==el&&c.matches('button,[role=tab],li,label,a')&&tabby(c)).length>0;
+   let pressed=0;
+   for(const pre of document.querySelectorAll('pre')){
+     let box=pre.parentElement;
+     for(let i=0;box&&i<6;i++,box=box.parentElement){
+       if(box.dataset&&box.dataset.tvrCode)break;
+       const ctl=[...box.querySelectorAll('button,[role=tab],li,label,a')].filter(tabby).sort((a,b)=>rank(a)-rank(b));
+       let pick=null;
+       for(const w of want){pick=ctl.find(c=>siblings(c)&&names(c).some(n=>w.includes(n)));if(pick)break;}
+       if(!pick)continue;
+       if(!on(pick)){
+         for(const t of ['pointerdown','mousedown','pointerup','mouseup'])
+           pick.dispatchEvent(new MouseEvent(t,{bubbles:true,cancelable:true,view:window}));
+         pick.click();pressed++;}
+       box.dataset.tvrCode='1';
+       break;}}
+   return pressed;}")
+
+(defn code-tabs!
+  "Each tick: press the preferred language tab in every reading tab's code boxes."
+  []
+  (doseq [t (reading-tabs)]
+    (try (let [n (js t (str "(" code-tabs-js ")(" (json/generate-string code-languages) ")"))]
+           (when (and (number? n) (pos? n))
+             (println "code tabs: pressed" n "on" (:url t))))
+         (catch Exception _ nil))))
+
 (defn frozen-tabs
   "The Netflix and YouTube tabs that don't answer a simple question in 4s.
    Only those two sites: script runs on no other page."
@@ -4102,6 +4188,7 @@ showNow();
               (try (hide-yt-chat!) (catch Exception _ nil))
               (try (hide-cursor-2!) (catch Exception _ nil))
               (try (idle-cursor!) (catch Exception _ nil))
+              (try (code-tabs!) (catch Exception _ nil))
               (try (pv-guard!) (catch Exception _ nil))
               (try (photos-guard!) (catch Exception e (println "photos-guard:" (ex-message e))))
               (try (nf-dialog-tick!) (catch Exception e (println "nf-dialog:" (ex-message e))))

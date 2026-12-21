@@ -49,6 +49,12 @@
  :photos-dir nil                  ; e.g. "/mnt/nasrica/Photos"
  :photos-archive nil              ; e.g. "/mnt/nasrica/Archived photos"
 
+ ;; Code boxes that offer several languages (tabs above the code) show the
+ ;; first of these they have, on Reading pages. The page's own tab is pressed:
+ ;; no code is translated. Names are compared whole, any case (Java is never
+ ;; JavaScript; JS and CLJ count too). Empty [] turns it off.
+ :code-languages ["Clojure" "Java" "JavaScript"]
+
  ;; Lost Switcher: the Bluetooth address of a tag (a generic "iTag") stuck to
  ;; the TV's switcher. This computer stays connected to it, and ⋯ More → Beep
  ;; makes it beep. nil: no tag, and Beep says so.

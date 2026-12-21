@@ -75,6 +75,11 @@ button.red{background:var(--red);border-color:var(--red)}
 .crumbs button.on{background:#3a6ea5;border-color:#3a6ea5}
 .crumbs span{color:var(--soft)}
 #recent h2{margin:14px 0 2px}
+#recent h2.rhead{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.rfilter{display:inline-flex;gap:4px;font-size:14px;font-weight:500}
+.rfilter label{display:inline-flex;align-items:center;gap:3px;padding:4px 8px;border:1px solid var(--soft);border-radius:14px;cursor:pointer}
+.rfilter input{margin:0}
+.rnone{color:var(--soft);margin:6px 0}
 .link{display:block;width:100%;text-align:left;margin-top:8px;padding:10px 12px}
 .recent{display:flex;gap:8px;align-items:stretch}
 .recent .link{flex:1;min-width:0}
@@ -594,13 +599,34 @@ var recentKey='',recentSvc=null;
 // the bottom move through the whole list (2026-10-29). The place goes back to
 // the newest on a new service or person.
 var recentOff=0,recentLast=null,recentAll=null;
+// Recent's control (2026-12-21), on the Recent line, kept per person on the TV
+// (/status recent-filter {yt nf}). YouTube: Off (no list), Music, Other; none
+// ticked ("all") until one is picked, and then everything shows, as before.
+// Netflix: Off (no list), On. Reading: none. The TV filters the list, so a
+// tap's index still points at the line shown. Music is YouTube's Music category.
+var recentFilters={yt:'all',nf:'on'};
+var recentChoices={yt:[['off','Off'],['music','Music'],['other','Other']],nf:[['off','Off'],['on','On']]};
+function recentHead(v){var c=recentChoices[v];
+  if(!c)return '<h2>Recent</h2>';
+  return '<h2 class="rhead">Recent<span class="rfilter">'+c.map(function(o){
+    return '<label><input type="radio" name="rfilter" value="'+o[0]+'"'+(recentFilters[v]===o[0]?' checked':'')+' onchange="setRecentFilter(\''+o[0]+'\')">'+o[1]+'</label>'}).join('')+'</span></h2>';}
+function setRecentFilter(f){var v=recentSvc;recentFilters[v]=f;recentOff=0;recentKey='';
+  renderRecent({recent:recentAll,'recent-filter':recentFilters},v);
+  call('recent-filter?svc='+v+'&v='+f).then(function(r){if(r.ok){recentKey='';poll();}else msg(r.error);})
+  .catch(function(e){msg('No answer: '+e);});}
 function renderRecent(s,v){var r=s.recent,box=document.getElementById('recent');
   var who_v=v+'|'+who;if(who_v!==recentLast){recentLast=who_v;recentOff=0;}
-  var key=JSON.stringify([v,recentOff,r||[]]);if(key===recentKey)return;recentKey=key;recentSvc=v;recentAll=r;
-  if(!r||!r.length){box.innerHTML='';return;}
+  if(s['recent-filter'])recentFilters=Object.assign({},recentFilters,s['recent-filter']);
+  var f=recentFilters[v];
+  var key=JSON.stringify([v,recentOff,f,r||[]]);if(key===recentKey)return;recentKey=key;recentSvc=v;recentAll=r;
+  if(!r||!r.length){
+    // a chosen setting keeps its line, so it can be changed back; "Nothing
+    // here" only when a filter (not Off) leaves nothing
+    var chosen=recentChoices[v]&&(f==='off'||f==='music'||f==='other');
+    box.innerHTML=chosen?recentHead(v)+(f==='off'?'':'<p class="rnone">Nothing here</p>'):'';return;}
   if(recentOff>=r.length)recentOff=Math.max(0,Math.floor((r.length-1)/6)*6);
   var page=r.slice(recentOff,recentOff+6);
-  box.innerHTML='<h2>Recent</h2>'+
+  box.innerHTML=recentHead(v)+
     // both always there, greyed at the ends, so the list doesn't jump
     '<button class="recentnav" onclick="recentPage(-6)"'+(recentOff>0?'':' disabled')+'>▲ Newer</button>'+
     page.map(function(e,j){var i=recentOff+j;
@@ -608,7 +634,7 @@ function renderRecent(s,v){var r=s.recent,box=document.getElementById('recent');
       (e.key?'<button class="x" data-k="'+esc(e.key)+'" onclick="forget(this)">✕</button>':'')+'</div>'}).join('')+
     '<button class="recentnav" onclick="recentPage(6)"'+(recentOff+6<r.length?'':' disabled')+'>▼ Older</button>';}
 function recentPage(d){recentOff=Math.max(0,recentOff+d);recentKey='';
-  renderRecent({recent:recentAll},recentSvc);}
+  renderRecent({recent:recentAll,'recent-filter':recentFilters},recentSvc);}
 function forget(b){if(!b.classList.contains('sure')){b.classList.add('sure');b.textContent='Remove?';
     setTimeout(function(){b.classList.remove('sure');b.textContent='✕';},4000);return;}
   flash(b,'busy');call('forget?svc='+recentSvc+'&key='+encodeURIComponent(b.dataset.k)).then(function(r){
