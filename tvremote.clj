@@ -1348,6 +1348,24 @@
   [w]
   (cond (fish? w) :fish (music? w) :music))
 
+(def music-chain "{:user u :ids [song ids, in history order at the start]}" (atom nil))
+
+(defn start-music-run!
+  "A pick from the phone (a play, or a Recent tap) starts a new run from that
+   song (2026-12-24): its kind's songs from the history as it stands at the
+   pick, the picked one first, then the ones below it, then round from the
+   top. Before, the run was only made when a song ended, from the live
+   history, where the picked song had moved to the top and the song played
+   just before sat second: so the loop went back to it minutes later. A video
+   that isn't a song, or isn't in the history yet, clears the run; one is
+   made when it ends."
+  [user id]
+  (let [hist (get-in (load-state) [:history user :yt])
+        kind (some #(when (= id (:id %)) (loop-kind %)) hist)
+        ids  (when kind (vec (keep #(when (and (= kind (loop-kind %)) (not (:hidden %))) (:id %)) hist)))
+        i    (if ids (.indexOf ^java.util.List ids id) -1)]
+    (reset! music-chain (when (>= i 0) {:user user :ids (into (subvec ids i) (subvec ids 0 i))}))))
+
 (defn yt-gone-ids
   "The YouTube videos user is done with: ✕'d, or finished (not music, which
    is for hearing again). The one rule for every YouTube list on the phone
@@ -1876,6 +1894,7 @@
         (pause-all)
         (set-owner! svc user)
         (set-opened! svc user (when (= "yt" svc) (:id w)))
+        (when (= "yt" svc) (start-music-run! user (:id w)))
         (case svc
           "nf"   (let [t (tv-target)]
                    (reset! service "nf") (cdp t "Page.bringToFront") (load-nf! t w))
@@ -2616,6 +2635,7 @@ new QRCode(document.getElementById('gh'),{text:'" repo-url "',width:300,height:3
                        (do (try (record-watching-2!) (catch Exception _ nil))
                          (set-owner! "yt" (user-of q))
                          (set-opened! "yt" (user-of q) (re-find #"[\w-]{11}" (:id q)))
+                         (start-music-run! (user-of q) (re-find #"[\w-]{11}" (:id q)))
                          {:ok (yt-play (re-find #"[\w-]{11}" (:id q)))}))
         ;; Never alongside another Chrome: one window on the TV, and the other
         ;; one closed means it has stopped playing (Chris, 2026-10-07).
@@ -3793,7 +3813,7 @@ showNow();
 ;; live order would bounce between two songs. At the bottom it starts again
 ;; at the top. Anything that isn't Music ends as YouTube decides.
 
-(def music-chain "{:user u :ids [song ids, in history order at the start]}" (atom nil))
+;; music-chain is defined beside loop-kind, above resume!, which starts a run.
 (def music-last "The opened song as last seen: {:id :near-end? :at}." (atom nil))
 (def music-busy (atom false))
 
