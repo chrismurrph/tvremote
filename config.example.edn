@@ -12,6 +12,8 @@
  ;; line, plus children's words in the title); under other names they're refused or paused.
  ;; :fade-min 15 dims that person's picture to black over 15 minutes of watching
  ;; (sound stays); :fade-reset-min 45 brings it back after 45 minutes with nothing on.
+ ;; :stop-after-min 15: after black, 15 more minutes of watching, then the video is
+ ;; paused, and that name can't play again until the 45-minute break (none = never).
  ;; :netflix-profile "Ann" is the Netflix profile (as named on "Who's watching?")
  ;; that person watches under: a Netflix play or browse by them switches to it first.
  :people []                       ; e.g. [{:name "Ann" :reading? true} "Bob"]

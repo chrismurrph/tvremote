@@ -107,10 +107,13 @@
 ;; :fade-min / :fade-reset-min (2026-11-13): that person's picture dims over
 ;; :fade-min minutes of watching, to black; sound carries on. A break of
 ;; :fade-reset-min minutes with nothing (dimmable) playing brings it back.
+;; :stop-after-min (2026-12-25): after black, that many more minutes of
+;; watching, then the video is paused until the break; none = never stopped.
 (def fade-people
   (into {} (keep #(when (and (map? %) (:fade-min %))
                     [(str/lower-case (str/replace (:name %) #"[^A-Za-z]" ""))
-                     {:fade-ms (* 60000 (:fade-min %)) :reset-ms (* 60000 (or (:fade-reset-min %) 45))}])
+                     (cond-> {:fade-ms (* 60000 (:fade-min %)) :reset-ms (* 60000 (or (:fade-reset-min %) 45))}
+                       (:stop-after-min %) (assoc :stop-ms (* 60000 (:stop-after-min %))))])
                  (:people config))))
 ;; :child? true (2026-11-14): only a child's name plays children's videos.
 (def child-people
@@ -1309,12 +1312,25 @@
   (reset! kids-fade f)
   (update-state! #(assoc % :kids-fade f)))
 
+;; The fade's clock and the stop after it (2026-12-25), here so the 🧒 fade's
+;; end can clear them; the fade itself is in the "fade" section.
+(def fade-clock "{user {:watched ms :last ms}}" (atom {}))
+(def fade-shown "The brightness last put on the tabs." (atom 1.0))
+(def fade-stopped "Who has been stopped this run (:stop-after-min), for the log." (atom #{}))
+
+(defn stopped?
+  "Whether `watched` ms is past black plus the stop time, for fade config cfg."
+  [cfg watched]
+  (boolean (and (:stop-ms cfg) (>= watched (+ (:fade-ms cfg) (:stop-ms cfg))))))
+
 (defn end-kids-fade!
-  "End the held 🧒 fade, saying why in the log."
+  "End the held 🧒 fade, saying why in the log. Its clock goes too (for someone
+   with no fade of their own), so its stop (:stop-after-min) ends with it."
   [why]
   (when-let [f @kids-fade]
     (println "children: fade for" (:user f) "ended -" why)
     (reset! kids-fade nil)
+    (when-not (get fade-people (:user f)) (swap! fade-clock dissoc (:user f)))
     (update-state! #(dissoc % :kids-fade :kids-fade-clock))))
 
 (defn kids? [{:keys [title channel show]}]
@@ -2676,6 +2692,25 @@ new QRCode(document.getElementById('gh'),{text:'" repo-url "',width:300,height:3
       (when-not (= "fullscreen" (get-in w [:bounds :windowState]))
         (cdp t "Browser.setWindowBounds" {:windowId (:windowId w) :bounds {:windowState "fullscreen"}})))))
 
+(defn time-over-min
+  "For a person with their own fade and :stop-after-min who has been stopped:
+   the minutes until the break brings their TV back. Else nil."
+  [u]
+  (when-let [cfg (get fade-people u)]
+    (let [{:keys [watched last]} (get @fade-clock u)
+          left (- (:reset-ms cfg) (- (System/currentTimeMillis) (or last 0)))]
+      (when (and watched (stopped? cfg watched) (pos? left))
+        (max 1 (long (Math/ceil (/ left 60000.0))))))))
+
+(defn time-over-refusal
+  "A phone play or toggle by someone whose TV time is over: refused, saying
+   when it comes back. Else nil."
+  [action q]
+  (when (#{"play" "yt-play" "resume" "toggle" "page-video"} action)
+    (when-let [u (user-of q)]
+      (when-let [n (time-over-min u)]
+        {:ok false :error (str (str/capitalize u) "'s TV time is over — back in " n " min")}))))
+
 (defn handler [req]
   (let [uri (:uri req)]
     (try
@@ -2684,7 +2719,8 @@ new QRCode(document.getElementById('gh'),{text:'" repo-url "',width:300,height:3
         (= uri "/status") (reply (cond-> (status-2 (user-of (query req))) @share-id (assoc :sharing true) input-lock? (assoc :lock (input-lock-status)) input-lock? (as-> st (merge st (local-status st)))))
         (str/starts-with? uri "/act/")
         (let [action (subs uri 5)
-              r      (act action (query req))]
+              r      (or (time-over-refusal action (query req))
+                         (act action (query req)))]
           ;; a deliberate pick that went through ends the held 🧒 fade
           ;; (2026-12-16); an autoplay doesn't, and nor does a refused play
           (when (and (:ok r) (#{"play" "yt-play" "resume" "switch" "page-video"} action))
@@ -3973,8 +4009,7 @@ showNow();
 ;; touched. Calm fish videos (fish?) don't count and aren't dimmed. A break of
 ;; :reset-ms with nothing counting resets it. The clock is in memory only.
 
-(def fade-clock "{user {:watched ms :last ms}}" (atom {}))
-(def fade-shown "The brightness last put on the tabs." (atom 1.0))
+
 
 (defn fade-js [b]
   (str "(()=>{let s=document.getElementById('tvr-fade');"
@@ -4004,6 +4039,19 @@ showNow();
                               (> (- now (or last now)) (:reset-ms cfg)) 0
                               :else watched)]
                 (swap! fade-clock assoc u {:watched watched :last (if counts now last)})
+                ;; :stop-after-min: past black plus the stop time, the video is
+                ;; paused, again each tick it plays, until the break (2026-12-25)
+                (if (stopped? cfg watched)
+                  (when counts
+                    (try (if (:yt pl) (yt-do (:t pl) "if(ok)p.pauseVideo();return ok")
+                             (player-do (:t pl) "if(p&&!p.isPaused())p.pause();return true"))
+                         (catch Exception _ nil))
+                    (when-not (@fade-stopped u)
+                      (swap! fade-stopped conj u)
+                      (println "stop:" u "after" (quot (:stop-ms cfg) 60000) "min dark")
+                      (when (and @kids-fade (= u (:user @kids-fade)))
+                        (update-state! #(assoc % :kids-fade-clock (get @fade-clock u))))))
+                  (swap! fade-stopped disj u))
                 ;; the held 🧒 fade: ended by its reset time with nothing on, and
                 ;; its clock saved, so a restart picks it up (2026-12-16)
                 (when (and @kids-fade (= u (:user @kids-fade)) (not (get fade-people u)))
